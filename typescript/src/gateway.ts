@@ -125,6 +125,9 @@ export class Gateway {
       const socket = new Factory(this.url());
       this.sockets.add(socket);
       let ready = false;
+      // A dead connection stays open for minutes: no answer until the next beat
+      // means it is gone.
+      let alive = true;
       let heartbeat: ReturnType<typeof setInterval> | undefined;
       const send = (payload: unknown) => {
         try {
@@ -134,12 +137,29 @@ export class Gateway {
         }
       };
 
+      const settle = (fatal?: FatalCloseError) => {
+        if (heartbeat) clearInterval(heartbeat);
+        this.sockets.delete(socket);
+        resolve({ ready, fatal });
+      };
+
       socket.addEventListener("message", (event: { data: unknown }) => {
+        if (!this.sockets.has(socket)) return;
+        alive = true;
         const frame = JSON.parse(String(event.data)) as { op: number; d: any; s?: string | null; t?: string | null };
         switch (frame.op) {
           case 10: {
             const interval = frame.d?.heartbeat_interval ?? 41_250;
-            heartbeat = setInterval(() => send({ op: 1, d: state.seq }), interval);
+            heartbeat = setInterval(() => {
+              if (!alive) {
+                this.log(`nocki: shard ${shard} got no heartbeat answer`);
+                socket.close(4000);
+                settle(); // the close event of a dead connection takes long
+                return;
+              }
+              alive = false;
+              send({ op: 1, d: state.seq });
+            }, interval);
             if (state.sessionId && state.seq) {
               send({ op: 6, d: { token: this.options.token, session_id: state.sessionId, seq: state.seq } });
             } else {
@@ -169,9 +189,7 @@ export class Gateway {
         }
       });
       socket.addEventListener("close", (event: { code: number; reason: string }) => {
-        if (heartbeat) clearInterval(heartbeat);
-        this.sockets.delete(socket);
-        resolve({ ready, fatal: FATAL.has(event.code) ? new FatalCloseError(event.code, event.reason) : undefined });
+        settle(FATAL.has(event.code) ? new FatalCloseError(event.code, event.reason) : undefined);
       });
       socket.addEventListener("error", () => {
         /* the close event follows right after */

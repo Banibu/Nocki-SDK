@@ -8,7 +8,7 @@ import math
 import os
 from dataclasses import dataclass
 from typing import Any, Callable
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 
 import aiohttp
 
@@ -47,6 +47,12 @@ class APIError(Exception):
 
 def _path(value: str) -> str:
     return quote(value, safe="")
+
+
+def _page_query(**params: str | int | None) -> str:
+    """The query string of a paged list; empty when nothing is set."""
+    query = urlencode({name: value for name, value in params.items() if value})
+    return f"?{query}" if query else ""
 
 
 class Client:
@@ -143,9 +149,12 @@ class Client:
         """Creates a text or voice channel in the server (requires CHANNEL_CREATE)."""
         return await self.request("POST", f"/api/public/v1/servers/{_path(server_id)}/channels", {"name": name, "type": type})
 
-    async def members(self, server_id: str, *, limit: int | None = None) -> list[dict[str, Any]]:
-        """Lists server members and their role IDs (limit 1..200)."""
-        query = f"?limit={limit}" if limit else ""
+    async def members(self, server_id: str, *, limit: int | None = None, after: str | None = None) -> list[dict[str, Any]]:
+        """Lists server members and their role IDs, ordered by ID (limit 1..200).
+
+        For the next page, pass the last member ID as ``after``.
+        """
+        query = _page_query(limit=limit, after=after)
         out = await self.request("GET", f"/api/public/v1/servers/{_path(server_id)}/members{query}")
         return (out or {}).get("members", [])
 
@@ -168,9 +177,12 @@ class Client:
             f"/api/public/v1/servers/{_path(server_id)}/members/{_path(user_id)}/roles/{_path(role_id)}",
         )
 
-    async def messages(self, channel_id: str, *, limit: int | None = None) -> list[dict[str, Any]]:
-        """Reads recent messages in a text channel (limit 1..100, requires CHANNEL_READ)."""
-        query = f"?limit={limit}" if limit else ""
+    async def messages(self, channel_id: str, *, limit: int | None = None, before: str | None = None) -> list[dict[str, Any]]:
+        """Reads messages in a text channel, newest first (limit 1..100, requires CHANNEL_READ).
+
+        For older messages, pass the last message ID as ``before``.
+        """
+        query = _page_query(limit=limit, before=before)
         out = await self.request("GET", f"/api/public/v1/channels/{_path(channel_id)}/messages{query}")
         return (out or {}).get("messages", [])
 

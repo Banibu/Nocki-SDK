@@ -210,11 +210,12 @@ public final class Gateway {
 
     private boolean session(int shard, int total, String[] sessionId, String[] seq) throws InterruptedException, ReconnectException {
         BlockingQueue<Incoming> inbox = new LinkedBlockingQueue<>();
+        Listener listener = new Listener(inbox);
         WebSocket socket;
         try {
             socket = http.newWebSocketBuilder()
                     .connectTimeout(Duration.ofSeconds(15))
-                    .buildAsync(URI.create(url()), new Listener(inbox))
+                    .buildAsync(URI.create(url()), listener)
                     .get(20, TimeUnit.SECONDS);
         } catch (java.util.concurrent.ExecutionException | java.util.concurrent.TimeoutException e) {
             throw new ReconnectException("could not connect: " + e.getMessage(), false);
@@ -243,6 +244,13 @@ public final class Gateway {
             send(socket, first);
 
             beats.scheduleAtFixedRate(() -> {
+                // A dead connection stays open for minutes: no answer until the
+                // next beat means it is gone.
+                if (!listener.alive) {
+                    inbox.add(new Incoming(null, null, null, new java.io.IOException("no heartbeat answer")));
+                    return;
+                }
+                listener.alive = false;
                 Map<String, Object> beat = new LinkedHashMap<>();
                 beat.put("op", 1);
                 synchronized (seq) {
@@ -299,6 +307,7 @@ public final class Gateway {
     private static final class Listener implements WebSocket.Listener {
         private final BlockingQueue<Incoming> inbox;
         private final StringBuilder partial = new StringBuilder();
+        volatile boolean alive = true;
 
         Listener(BlockingQueue<Incoming> inbox) {
             this.inbox = inbox;
@@ -306,6 +315,7 @@ public final class Gateway {
 
         @Override
         public CompletionStage<?> onText(WebSocket socket, CharSequence data, boolean last) {
+            alive = true;
             partial.append(data);
             if (last) {
                 inbox.add(new Incoming(partial.toString(), null, null, null));

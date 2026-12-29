@@ -78,6 +78,19 @@ describe("interaction server", () => {
 });
 
 describe("REST client", () => {
+  it("asks for the page before or after an ID", async () => {
+    const urls: string[] = [];
+    const page = (async (url: string) => {
+      urls.push(url);
+      return new Response(JSON.stringify({ messages: [], members: [] }), { status: 200, headers: { "Content-Type": "application/json" } });
+    }) as unknown as typeof fetch;
+    const client = new Client({ baseUrl: "http://nocki.test", token: "nocki_bot_x", fetch: page });
+    await client.messages("c1");
+    await client.messages("c1", 20, "9");
+    await client.members("s1", 200, "u1");
+    expect(urls.map((url) => url.split("/").at(-1))).toEqual(["messages", "messages?limit=20&before=9", "members?limit=200&after=u1"]);
+  });
+
   it("authenticates, sends components, retries the 429 and throws ApiError", async () => {
     const calls: { url: string; init: RequestInit }[] = [];
     let limitedOnce = false;
@@ -166,6 +179,39 @@ describe("gateway", () => {
     expect(first[0]).toMatchObject({ op: 2, d: { shard: [1, 2], intents: Intents.ServerMessages } });
     expect(first[1]).toMatchObject({ op: 6, d: { session_id: "sess", seq: "10-0" } });
     expect(seen).toEqual(["one", "two"]);
+  });
+
+  it("reconnects and resumes when heartbeats go unanswered", async () => {
+    const wss = new WebSocketServer({ port: 0 });
+    const port = (wss.address() as { port: number }).port;
+    const firsts: number[] = [];
+    let beats = 0;
+    wss.on("connection", (socket) => {
+      socket.send(JSON.stringify({ op: 10, d: { heartbeat_interval: 50 } }));
+      socket.on("message", (raw) => {
+        const { op } = JSON.parse(String(raw)) as { op: number };
+        if (op !== 1) {
+          firsts.push(op);
+          if (firsts.length === 2) socket.close(4004);
+          else socket.send(JSON.stringify({ op: 0, t: "READY", s: "1-0", d: { session_id: "sess" } }));
+        } else if (++beats <= 3) {
+          socket.send(JSON.stringify({ op: 11 }));
+        }
+      });
+    });
+    const gateway = new Gateway({
+      baseUrl: `http://127.0.0.1:${port}`,
+      token: "x",
+      intents: 0,
+      shards: 1,
+      log: () => {},
+      WebSocket: WsSocket as never,
+      onEvent: () => {},
+    });
+    await expect(gateway.run()).rejects.toBeInstanceOf(FatalCloseError);
+    wss.close();
+    expect(firsts).toEqual([2, 6]);
+    expect(beats).toBeGreaterThanOrEqual(4);
   });
 
   it("stops with an error on a fatal close (intent not enabled)", async () => {

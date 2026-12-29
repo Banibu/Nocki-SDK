@@ -24,7 +24,16 @@ final class TestWebSocketServer implements AutoCloseable {
     private final ServerSocket socket;
     private final Thread thread;
 
+    /** With true, the first connection answers three heartbeats and goes quiet. */
+    private final boolean goesQuiet;
+    volatile int beats;
+
     TestWebSocketServer() throws IOException {
+        this(false);
+    }
+
+    TestWebSocketServer(boolean goesQuiet) throws IOException {
+        this.goesQuiet = goesQuiet;
         socket = new ServerSocket(0, 10, InetAddress.getLoopbackAddress());
         thread = new Thread(this::serve, "test-ws");
         thread.setDaemon(true);
@@ -43,9 +52,15 @@ final class TestWebSocketServer implements AutoCloseable {
                 InputStream in = client.getInputStream();
                 OutputStream out = client.getOutputStream();
                 handshake(in, out);
-                writeText(out, "{\"op\":10,\"d\":{\"heartbeat_interval\":60000}}");
+                writeText(out, "{\"op\":10,\"d\":{\"heartbeat_interval\":" + (goesQuiet ? 50 : 60000) + "}}");
                 firsts.add(readText(in));
-                if (connection == 1) {
+                if (connection == 1 && goesQuiet) {
+                    writeText(out, "{\"op\":0,\"t\":\"READY\",\"s\":\"1-0\",\"d\":{\"session_id\":\"sess\"}}");
+                    while (true) {
+                        readText(in);
+                        if (++beats <= 3) writeText(out, "{\"op\":11}");
+                    }
+                } else if (connection == 1) {
                     writeText(out, "{\"op\":0,\"t\":\"READY\",\"s\":\"1-0\",\"d\":{\"session_id\":\"sess\"}}");
                     writeText(out, "{\"op\":0,\"t\":\"MESSAGE_CREATE\",\"s\":\"2-0\",\"d\":{\"content\":\"hi\"}}");
                     writeText(out, "{\"op\":7,\"d\":null}");

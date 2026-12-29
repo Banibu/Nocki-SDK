@@ -136,6 +136,23 @@ class InteractionTest(unittest.TestCase):
 
 
 class ClientTest(unittest.IsolatedAsyncioTestCase):
+    async def test_pages(self):
+        seen = []
+
+        async def page(request: web.Request):
+            seen.append(request.query_string)
+            return web.json_response({"messages": [], "members": []})
+
+        app = web.Application()
+        app.router.add_get("/api/public/v1/channels/c1/messages", page)
+        app.router.add_get("/api/public/v1/servers/s1/members", page)
+        async with TestServer(app) as server:
+            async with nocki.Client(str(server.make_url("")), "nocki_bot_x") as client:
+                await client.messages("c1")
+                await client.messages("c1", limit=20, before="9")
+                await client.members("s1", limit=200, after="u1")
+        self.assertEqual(seen, ["", "limit=20&before=9", "limit=200&after=u1"])
+
     async def test_auth_retry_on_429_and_error(self):
         calls = {"n": 0}
         seen_auth = []
@@ -203,6 +220,39 @@ class GatewayTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sessions[1], {"op": 6, "d": {"token": "tok", "session_id": "sess", "seq": "2-0"}}, "resumed the session")
         self.assertEqual([e.name for e in events], ["READY", "MESSAGE_CREATE"])
         self.assertEqual(events[1].data, {"content": "hi"})
+
+    async def test_reconnects_when_heartbeats_go_unanswered(self):
+        firsts: list[int] = []
+        beats = 0
+
+        async def gateway(request: web.Request):
+            nonlocal beats
+            ws = web.WebSocketResponse()
+            await ws.prepare(request)
+            await ws.send_json({"op": 10, "d": {"heartbeat_interval": 50}})
+            firsts.append((await ws.receive_json())["op"])
+            if len(firsts) == 2:
+                await ws.close(code=4004)
+                return ws
+            await ws.send_json({"op": 0, "t": "READY", "s": "1-0", "d": {"session_id": "sess"}})
+            async for _ in ws:
+                beats += 1
+                if beats <= 3:
+                    await ws.send_json({"op": 11})
+            return ws
+
+        app = web.Application()
+        app.router.add_get("/api/public/v1/gateway", gateway)
+
+        async def slow(_event):  # a handler longer than the interval is not a dead connection
+            await asyncio.sleep(0.2)
+
+        async with TestServer(app) as server:
+            gw = nocki.Gateway(str(server.make_url("")), "tok", shards=1, handler=slow)
+            with self.assertRaises(nocki.FatalClose):
+                await asyncio.wait_for(gw.run(), timeout=10)
+        self.assertEqual(firsts, [2, 6], "resumed after the silence")
+        self.assertGreaterEqual(beats, 4)
 
     def test_shard_for_matches_server(self):
         # Same numbers as Nocki and the Go and TypeScript SDKs.

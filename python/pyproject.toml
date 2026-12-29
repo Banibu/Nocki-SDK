@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "nocki"
-version = "0.2.0"
+version = "0.3.0"
 description = "Official Nocki SDK for bots: REST API, signed interactions and a sharded gateway."
 readme = "README.md"
 license = "MIT"

@@ -198,17 +198,30 @@ func (c *Client) CreateChannel(ctx context.Context, serverID, name, channelType 
 	return out, err
 }
 
-// Members lists members of a server (limit 1..200; 0 uses the server default of 50).
-func (c *Client) Members(ctx context.Context, serverID string, limit int) ([]Member, error) {
-	path := "/api/public/v1/servers/" + url.PathEscape(serverID) + "/members"
-	if limit > 0 {
-		path += "?limit=" + strconv.Itoa(limit)
-	}
+// Members lists members of a server, ordered by ID (limit 1..200; 0 uses the
+// server default of 50). For the next page, pass the last member ID as after.
+func (c *Client) Members(ctx context.Context, serverID string, limit int, after ...string) ([]Member, error) {
+	path := "/api/public/v1/servers/" + url.PathEscape(serverID) + "/members" + pageQuery(limit, "after", after)
 	var out struct {
 		Members []Member `json:"members"`
 	}
 	err := c.do(ctx, http.MethodGet, path, nil, &out, true)
 	return out.Members, err
+}
+
+// pageQuery builds the query string of a paged list; empty when nothing is set.
+func pageQuery(limit int, name string, cursor []string) string {
+	query := url.Values{}
+	if limit > 0 {
+		query.Set("limit", strconv.Itoa(limit))
+	}
+	if len(cursor) > 0 && cursor[0] != "" {
+		query.Set(name, cursor[0])
+	}
+	if len(query) == 0 {
+		return ""
+	}
+	return "?" + query.Encode()
 }
 
 // Roles lists the roles defined in a server.
@@ -234,12 +247,10 @@ func (c *Client) RemoveMemberRole(ctx context.Context, serverID, userID, roleID 
 		nil, nil, true)
 }
 
-// Messages lists recent messages in a text channel (limit 1..100; 0 uses default 25).
-func (c *Client) Messages(ctx context.Context, channelID string, limit int) ([]Message, error) {
-	path := "/api/public/v1/channels/" + url.PathEscape(channelID) + "/messages"
-	if limit > 0 {
-		path += "?limit=" + strconv.Itoa(limit)
-	}
+// Messages lists messages in a text channel, newest first (limit 1..100; 0 uses
+// default 25). For older messages, pass the last message ID as before.
+func (c *Client) Messages(ctx context.Context, channelID string, limit int, before ...string) ([]Message, error) {
+	path := "/api/public/v1/channels/" + url.PathEscape(channelID) + "/messages" + pageQuery(limit, "before", before)
 	var out struct {
 		Messages []Message `json:"messages"`
 	}

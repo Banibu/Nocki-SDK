@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -125,6 +126,19 @@ func TestInteractionServer(t *testing.T) {
 func toJSON(v any) string {
 	data, _ := json.Marshal(v)
 	return string(data)
+}
+
+func TestPageQuery(t *testing.T) {
+	for want, got := range map[string]string{
+		"":                    pageQuery(0, "after", nil),
+		"?limit=5":            pageQuery(5, "after", nil),
+		"?after=u1&limit=200": pageQuery(200, "after", []string{"u1"}),
+		"?before=9":           pageQuery(0, "before", []string{"9"}),
+	} {
+		if got != want {
+			t.Errorf("got %q, want %q", got, want)
+		}
+	}
 }
 
 func TestClient(t *testing.T) {
@@ -273,6 +287,48 @@ func TestGatewayIdentifiesAndResumes(t *testing.T) {
 	}
 	if strings.Join(contents, ",") != "one,two" {
 		t.Fatalf("events received: %v", contents)
+	}
+}
+
+func TestGatewayReconnectsWithoutHeartbeatAck(t *testing.T) {
+	firsts := make(chan float64, 2)
+	var beats atomic.Int32
+	upgrader := websocket.Upgrader{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		_ = conn.WriteJSON(map[string]any{"op": 10, "d": map[string]any{"heartbeat_interval": 50}})
+		var frame map[string]any
+		if conn.ReadJSON(&frame) != nil {
+			return
+		}
+		firsts <- frame["op"].(float64)
+		if len(firsts) == 2 {
+			_ = conn.WriteMessage(websocket.CloseMessage, websocket.FormatCloseMessage(4004, ""))
+			return
+		}
+		_ = conn.WriteJSON(map[string]any{"op": 0, "t": "READY", "s": "1-0", "d": map[string]any{"session_id": "sess"}})
+		for conn.ReadJSON(&frame) == nil {
+			if beats.Add(1) <= 3 {
+				_ = conn.WriteJSON(map[string]any{"op": 11})
+			}
+		}
+	}))
+	t.Cleanup(server.Close)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	// A handler longer than the interval is not a dead connection.
+	slow := func(Event) { time.Sleep(200 * time.Millisecond) }
+	err := (&Gateway{BaseURL: server.URL, Token: "x", Shards: 1, Handler: slow, Logf: func(string, ...any) {}}).Run(ctx)
+	var fatal *ErrFatalClose
+	if !errors.As(err, &fatal) {
+		t.Fatalf("did not reconnect: %v", err)
+	}
+	if first, second := <-firsts, <-firsts; first != 2 || second != 6 || beats.Load() < 4 {
+		t.Fatalf("sent %v then %v, after %d beats", first, second, beats.Load())
 	}
 }
 

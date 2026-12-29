@@ -9,6 +9,7 @@ import (
 	"log"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -225,12 +226,21 @@ func (g *Gateway) session(ctx context.Context, dialer *websocket.Dialer, shard, 
 	if interval <= 0 {
 		interval = 41250 * time.Millisecond
 	}
+	// A dead connection stays open for minutes: no answer until the next beat
+	// means it is gone. While the handler runs nothing is read.
+	var alive, handling atomic.Bool
+	alive.Store(true)
 	go func() {
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
 		for {
 			select {
 			case <-ticker.C:
+				if !alive.Swap(false) && !handling.Load() {
+					g.logf("nocki: shard %d got no heartbeat answer", shard)
+					conn.Close()
+					return
+				}
 				if write(map[string]any{"op": 1, "d": currentSeq()}) != nil {
 					return
 				}
@@ -250,6 +260,7 @@ func (g *Gateway) session(ctx context.Context, dialer *websocket.Dialer, shard, 
 			}
 			return ready, err
 		}
+		alive.Store(true)
 		switch frame.Op {
 		case 0:
 			if frame.S != nil {
@@ -273,7 +284,10 @@ func (g *Gateway) session(ctx context.Context, dialer *websocket.Dialer, shard, 
 				ready = true
 			}
 			if g.Handler != nil {
+				handling.Store(true)
 				g.Handler(Event{Shard: shard, Name: name, Seq: currentSeq(), Data: frame.D})
+				alive.Store(true)
+				handling.Store(false)
 			}
 		case 7: // RECONNECT: reconnect and resume
 			return ready, errors.New("Nocki asked to reconnect")

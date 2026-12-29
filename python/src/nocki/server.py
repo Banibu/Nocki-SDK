@@ -168,7 +168,7 @@ class InteractionServer:
     async def _aiohttp_handler(self, request: web.Request) -> web.StreamResponse:
         if request.method != "POST":
             return web.Response(status=405, text="use POST")
-        body = await request.content.read(1 << 20)
+        body = await request.read()
         status, payload = await self.handle(body, request.headers)
         if isinstance(payload, str):
             return web.Response(status=status, text=payload)

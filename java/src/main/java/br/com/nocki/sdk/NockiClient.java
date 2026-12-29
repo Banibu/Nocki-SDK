@@ -134,6 +134,14 @@ public final class NockiClient {
         return URLEncoder.encode(value, StandardCharsets.UTF_8).replace("+", "%20");
     }
 
+    /** The query string of a paged list; empty when nothing is set. */
+    private static String pageQuery(int limit, String name, String cursor) {
+        List<String> parts = new ArrayList<>();
+        if (limit > 0) parts.add("limit=" + limit);
+        if (cursor != null && !cursor.isBlank()) parts.add(name + "=" + path(cursor));
+        return parts.isEmpty() ? "" : "?" + String.join("&", parts);
+    }
+
     // --- servers and messages ---
 
     /** A server the bot is installed in. */
@@ -152,9 +160,14 @@ public final class NockiClient {
                 Map.of("name", name, "type", kind), true));
     }
 
-    /** Lists members of a server (limit 1..200; pass 0 for default 50). */
+    /** Lists members of a server, ordered by ID (limit 1..200; pass 0 for default 50). */
     public List<Map<String, Object>> members(String serverId, int limit) {
-        String query = limit > 0 ? "?limit=" + limit : "";
+        return members(serverId, limit, null);
+    }
+
+    /** Lists the members after the given ID: pass the last member ID of the previous page. */
+    public List<Map<String, Object>> members(String serverId, int limit, String after) {
+        String query = pageQuery(limit, "after", after);
         return list(request("GET", "/api/public/v1/servers/" + path(serverId) + "/members" + query, null, true), "members");
     }
 
@@ -175,9 +188,14 @@ public final class NockiClient {
                 null, true);
     }
 
-    /** Reads recent messages in a text channel (limit 1..100; pass 0 for default 25). */
+    /** Reads messages in a text channel, newest first (limit 1..100; pass 0 for default 25). */
     public List<Map<String, Object>> messages(String channelId, int limit) {
-        String query = limit > 0 ? "?limit=" + limit : "";
+        return messages(channelId, limit, null);
+    }
+
+    /** Reads the messages older than the given ID: pass the last message ID of the previous page. */
+    public List<Map<String, Object>> messages(String channelId, int limit, String before) {
+        String query = pageQuery(limit, "before", before);
         return list(request("GET", "/api/public/v1/channels/" + path(channelId) + "/messages" + query, null, true), "messages");
     }
 

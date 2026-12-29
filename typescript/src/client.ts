@@ -127,9 +127,12 @@ export class Client {
     return this.request("POST", `/api/public/v1/servers/${encodeURIComponent(serverId)}/channels`, { name, type });
   }
 
-  /** Lists server members and their assigned role IDs (limit 1..200, default 50). */
-  async members(serverId: string, limit?: number): Promise<Member[]> {
-    const query = limit ? `?limit=${encodeURIComponent(String(limit))}` : "";
+  /**
+   * Lists server members and their assigned role IDs, ordered by ID (limit 1..200, default 50).
+   * For the next page, pass the last member ID as `after`.
+   */
+  async members(serverId: string, limit?: number, after?: string): Promise<Member[]> {
+    const query = pageQuery({ limit, after });
     const out = await this.request<{ members: Member[] }>("GET", `/api/public/v1/servers/${encodeURIComponent(serverId)}/members${query}`);
     return out.members;
   }
@@ -156,9 +159,12 @@ export class Client {
     );
   }
 
-  /** Reads recent messages in a text channel (limit 1..100, default 25, requires ChannelRead). */
-  async messages(channelId: string, limit?: number): Promise<Message[]> {
-    const query = limit ? `?limit=${encodeURIComponent(String(limit))}` : "";
+  /**
+   * Reads messages in a text channel, newest first (limit 1..100, default 25, requires ChannelRead).
+   * For older messages, pass the last message ID as `before`.
+   */
+  async messages(channelId: string, limit?: number, before?: string): Promise<Message[]> {
+    const query = pageQuery({ limit, before });
     const out = await this.request<{ messages: Message[] }>("GET", `/api/public/v1/channels/${encodeURIComponent(channelId)}/messages${query}`);
     return out.messages;
   }
@@ -243,6 +249,12 @@ export class Client {
   gatewayBot(): Promise<GatewayInfo> {
     return this.request("GET", "/api/public/v1/gateway/bot");
   }
+}
+
+/** The query string of a paged list; empty when nothing is set. */
+function pageQuery(params: Record<string, string | number | undefined>): string {
+  const set = Object.entries(params).filter(([, value]) => value);
+  return set.length ? `?${new URLSearchParams(set.map(([key, value]) => [key, String(value)]))}` : "";
 }
 
 const withOptions = (command: Command): Command => ({ ...command, options: command.options ?? [] });

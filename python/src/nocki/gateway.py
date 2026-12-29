@@ -160,14 +160,25 @@ class Gateway:
             else:
                 await ws.send_json({"op": 2, "d": {"token": self.token, "intents": self.intents, "shard": [shard, shards]}})
 
+            # A dead connection stays open for minutes: no answer until the next
+            # beat means it is gone. While a handler runs nothing is read.
+            alive, handling = True, False
+
             async def beat() -> None:
+                nonlocal alive
                 while True:
                     await asyncio.sleep(interval)
+                    if not alive and not handling:
+                        log.warning("nocki: shard %d got no heartbeat answer", shard)
+                        await ws.close(code=4000)
+                        return
+                    alive = False
                     await ws.send_json({"op": 1, "d": state["seq"]})
 
             beater = asyncio.create_task(beat())
             try:
                 async for frame in ws:
+                    alive = True
                     if frame.type != aiohttp.WSMsgType.TEXT:
                         continue
                     payload = json.loads(frame.data)
@@ -181,7 +192,9 @@ class Gateway:
                             ready = True
                         elif name == "RESUMED":
                             ready = True
+                        handling = True
                         await self._emit(Event(shard, name, state["seq"], payload.get("d")))
+                        alive, handling = True, False
                     elif op == 7:  # RECONNECT: reconnect and resume
                         raise _with_ready(_Reconnect("Nocki asked to reconnect"), ready)
                     elif op == 9:  # INVALID_SESSION: start over

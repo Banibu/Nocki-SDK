@@ -113,6 +113,26 @@ class SdkTest {
     }
 
     @Test
+    void clientAsksForPages() throws Exception {
+        HttpServer http = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        List<String> queries = new ArrayList<>();
+        http.createContext("/api/public/v1/", exchange -> {
+            queries.add(String.valueOf(exchange.getRequestURI().getRawQuery()));
+            reply(exchange, 200, "{\"messages\":[],\"members\":[]}");
+        });
+        http.start();
+        try {
+            NockiClient client = new NockiClient("http://127.0.0.1:" + http.getAddress().getPort(), "nocki_bot_x");
+            client.messages("c1", 0);
+            client.messages("c1", 20, "9");
+            client.members("s1", 200, "u1");
+            assertEquals(List.of("null", "limit=20&before=9", "limit=200&after=u1"), queries);
+        } finally {
+            http.stop(0);
+        }
+    }
+
+    @Test
     void clientRetries429AndRaisesErrors() throws Exception {
         HttpServer http = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         AtomicInteger calls = new AtomicInteger();
@@ -163,6 +183,16 @@ class SdkTest {
             assertEquals("{\"op\":2,\"d\":{\"token\":\"tok\",\"intents\":512,\"shard\":[1,2]}}", server.firsts.get(0));
             assertEquals("{\"op\":6,\"d\":{\"token\":\"tok\",\"session_id\":\"sess\",\"seq\":\"2-0\"}}", server.firsts.get(1), "resumed the session");
             assertEquals(List.of("READY", "MESSAGE_CREATE"), events.stream().map(Gateway.Event::name).toList());
+        }
+    }
+
+    @Test
+    void gatewayReconnectsWithoutHeartbeatAnswer() throws Exception {
+        try (TestWebSocketServer server = new TestWebSocketServer(true)) {
+            Gateway gateway = new Gateway("http://127.0.0.1:" + server.port(), "tok").shards(1).onEvent(event -> {});
+            assertThrows(Gateway.FatalCloseException.class, gateway::run);
+            assertTrue(server.firsts.get(1).startsWith("{\"op\":6,"), "resumed after the silence");
+            assertTrue(server.beats >= 4, "beats: " + server.beats);
         }
     }
 
